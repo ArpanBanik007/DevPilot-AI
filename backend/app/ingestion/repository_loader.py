@@ -1,0 +1,166 @@
+"""Fetch filtered text files from a public GitHub repository without persistence."""
+
+import base64
+import binascii
+from dataclasses import dataclass
+from typing import AsyncIterator
+from urllib.parse import quote
+
+import httpx
+
+from app.ingestion.file_filter import (
+    contains_sensitive_content,
+    get_max_file_size_bytes,
+    is_binary_content,
+    should_include_file,
+)
+
+
+GITHUB_API = "https://api.github.com"
+REQUEST_TIMEOUT_SECONDS = 20.0
+
+
+class GitHubIngestionError(Exception):
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@dataclass
+class RepositoryFileStats:
+    total_files_found: int = 0
+    files_included: int = 0
+    files_excluded: int = 0
+
+
+async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> dict:
+    response = await client.get(url, params=params)
+    if response.status_code == 404:
+        raise GitHubIngestionError(404, "Repository or file was not found on GitHub")
+    if response.status_code == 409:
+        raise GitHubIngestionError(409, "The GitHub repository is empty or cannot be read")
+    if response.status_code == 403:
+        raise GitHubIngestionError(429, "GitHub API rate limit reached or access was denied")
+    if response.status_code == 429:
+        raise GitHubIngestionError(429, "GitHub API rate limit reached")
+    if response.is_error:
+        raise GitHubIngestionError(502, "GitHub API could not load repository files")
+    return response.json()
+
+
+async def _tree_blobs(
+    client: httpx.AsyncClient,
+    owner: str,
+    repository: str,
+    branch: str,
+) -> AsyncIterator[dict]:
+    repo_path = f"repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
+    branch_ref = quote(branch, safe="")
+    initial = await _get_json(
+        client,
+        f"{GITHUB_API}/{repo_path}/git/trees/{branch_ref}",
+        params={"recursive": "1"},
+    )
+
+    if not initial.get("truncated", False):
+        for entry in initial.get("tree", []):
+            if entry.get("type") == "blob":
+                yield entry
+        return
+
+    # The recursive endpoint truncates very large trees. Walk each directory
+    # separately so the API's per-tree response stays bounded.
+    root_sha = initial.get("sha")
+    if not root_sha:
+        raise GitHubIngestionError(502, "GitHub returned a truncated tree without a tree ID")
+    pending_trees = [(root_sha, "")]
+    visited_trees: set[tuple[str, str]] = set()
+
+    while pending_trees:
+        tree_sha, prefix = pending_trees.pop()
+        if (tree_sha, prefix) in visited_trees:
+            continue
+        visited_trees.add((tree_sha, prefix))
+        tree_data = await _get_json(client, f"{GITHUB_API}/{repo_path}/git/trees/{tree_sha}")
+        for entry in tree_data.get("tree", []):
+            entry_path = f"{prefix}/{entry.get('path', '')}".strip("/") if prefix else entry.get("path", "")
+            if entry.get("type") == "blob":
+                yield {**entry, "path": entry_path}
+            elif entry.get("type") == "tree" and entry.get("sha"):
+                pending_trees.append((entry["sha"], entry_path))
+
+
+async def _iterate_repository_files(
+    client: httpx.AsyncClient,
+    owner: str,
+    repository: str,
+    default_branch: str,
+    stats: RepositoryFileStats,
+    max_file_size: int | None = None,
+) -> AsyncIterator[dict[str, str | int]]:
+    file_size_limit = max_file_size if max_file_size is not None else get_max_file_size_bytes()
+    async for entry in _tree_blobs(client, owner, repository, default_branch):
+        path = entry.get("path", "")
+        size = entry.get("size", 0)
+        stats.total_files_found += 1
+
+        # Apply path and declared-size filters before downloading file data.
+        if not isinstance(path, str) or not isinstance(size, int) or not should_include_file(path, size, file_size_limit):
+            stats.files_excluded += 1
+            continue
+
+        blob_sha = entry.get("sha")
+        if not blob_sha:
+            stats.files_excluded += 1
+            continue
+
+        repo_path = f"repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
+        blob = await _get_json(client, f"{GITHUB_API}/{repo_path}/git/blobs/{quote(blob_sha, safe='')}")
+        try:
+            encoded_content = blob.get("content", "")
+            if blob.get("encoding") != "base64" or not isinstance(encoded_content, str):
+                raise ValueError("Unsupported GitHub blob encoding")
+            raw_content = base64.b64decode("".join(encoded_content.split()), validate=True)
+        except (binascii.Error, ValueError, TypeError):
+            stats.files_excluded += 1
+            continue
+
+        if len(raw_content) > file_size_limit:
+            stats.files_excluded += 1
+            continue
+        if is_binary_content(raw_content):
+            stats.files_excluded += 1
+            continue
+
+        content = raw_content.decode("utf-8")
+        if contains_sensitive_content(content):
+            stats.files_excluded += 1
+            continue
+
+        stats.files_included += 1
+        yield {
+            "path": path,
+            "content": content,
+            "size": len(raw_content),
+            "extension": "." + path.rsplit(".", 1)[-1].lower() if "." in path else "",
+        }
+
+
+async def iter_repository_files(
+    owner: str,
+    repository: str,
+    default_branch: str,
+    stats: RepositoryFileStats | None = None,
+    max_file_size: int | None = None,
+) -> AsyncIterator[dict[str, str | int]]:
+    """Yield one safe source/document file at a time; no contents are stored."""
+    file_stats = stats if stats is not None else RepositoryFileStats()
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=headers) as client:
+        async for repository_file in _iterate_repository_files(
+            client, owner, repository, default_branch, file_stats, max_file_size
+        ):
+            yield repository_file
