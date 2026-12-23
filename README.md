@@ -74,6 +74,8 @@ Backend environment options (all optional):
 - `REPOSITORY_MAX_FILE_SIZE_BYTES` defaults to `524288` (512 KiB).
 - `REPOSITORY_CHUNK_MAX_LINES` defaults to `80`.
 - `REPOSITORY_CHUNK_OVERLAP_LINES` defaults to `8`.
+- `GITHUB_API_MIN_INTERVAL_SECONDS` defaults to `1.0`, spacing GitHub REST calls to reduce bursts. GitHub’s unauthenticated REST quota is shared by requests from the same public IP and the file loader uses one blob request per included file, so large/repeated ingestions can still exhaust the hourly quota. A rate-limited response now includes a `Retry-After` header when GitHub supplies a reset time; wait before retrying.
+- `GITHUB_TOKEN` is optional and backend-only. A fine-grained or classic token with read access to public repository contents gives GitHub a higher authenticated API quota. Never put it in the frontend or commit a real token.
 
 ## Tests
 

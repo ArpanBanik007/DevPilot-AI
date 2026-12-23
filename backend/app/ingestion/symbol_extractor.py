@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from threading import local
 
 from tree_sitter_language_pack import Pack
 
@@ -43,7 +44,21 @@ WRAPPER_NODE_TYPES = {
     "variable_declaration", "declaration", "type_declaration",
 }
 
-_PACK = Pack.new()
+# The language-pack parser wraps a native, thread-affine object. Ingestion calls
+# this function via asyncio.to_thread, so each worker thread must create and own
+# its own Pack and Parser instances.
+_THREAD_PARSERS = local()
+
+
+def _get_thread_parser(language: str):
+    parsers = getattr(_THREAD_PARSERS, "parsers", None)
+    if parsers is None:
+        parsers = {}
+        _THREAD_PARSERS.parsers = parsers
+        _THREAD_PARSERS.pack = Pack.new()
+    if language not in parsers:
+        parsers[language] = _THREAD_PARSERS.pack.parser(language)
+    return parsers[language]
 
 
 @dataclass(frozen=True)
@@ -186,7 +201,7 @@ def extract_symbols(file_path: str, content: str) -> SymbolExtraction:
 
     source = content.encode("utf-8")
     try:
-        parser = _PACK.parser(language)
+        parser = _get_thread_parser(language)
         tree = parser.parse(source)
         if tree is None:
             result.parse_error = "parser returned no syntax tree"

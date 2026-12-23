@@ -13,7 +13,14 @@ async def start_repository_ingestion(repository_id: str, request: Request):
     try:
         return await ingest_repository(request.app.state.db, repository_id)
     except (IngestionServiceError, GitHubIngestionError) as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+        headers = None
+        if isinstance(error, GitHubIngestionError) and error.retry_after:
+            headers = {"Retry-After": str(error.retry_after)}
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=str(error),
+            headers=headers,
+        ) from error
     except httpx.HTTPError as error:
         raise HTTPException(
             status_code=502,

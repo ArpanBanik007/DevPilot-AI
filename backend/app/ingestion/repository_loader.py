@@ -2,7 +2,10 @@
 
 import base64
 import binascii
+import asyncio
 from dataclasses import dataclass
+import os
+import time
 from typing import AsyncIterator
 from urllib.parse import quote
 
@@ -18,12 +21,15 @@ from app.ingestion.file_filter import (
 
 GITHUB_API = "https://api.github.com"
 REQUEST_TIMEOUT_SECONDS = 20.0
+_REQUEST_PACE_LOCK = asyncio.Lock()
+_NEXT_REQUEST_AT = 0.0
 
 
 class GitHubIngestionError(Exception):
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, retry_after: int | None = None):
         super().__init__(message)
         self.status_code = status_code
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -41,19 +47,87 @@ class RepositorySnapshot:
     tree_sha: str
 
 
+def _request_interval_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("GITHUB_API_MIN_INTERVAL_SECONDS", "1.0")))
+    except ValueError:
+        return 1.0
+
+
+async def _pace_github_request() -> None:
+    """Serialize GitHub requests and spread them out to avoid request bursts."""
+    global _NEXT_REQUEST_AT
+    async with _REQUEST_PACE_LOCK:
+        now = time.monotonic()
+        wait_seconds = max(0.0, _NEXT_REQUEST_AT - now)
+        if wait_seconds:
+            await asyncio.sleep(wait_seconds)
+        _NEXT_REQUEST_AT = time.monotonic() + _request_interval_seconds()
+
+
+def _rate_limit_retry_after(response: httpx.Response) -> int | None:
+    retry_after = response.headers.get("Retry-After")
+    if retry_after:
+        try:
+            return max(1, int(float(retry_after)))
+        except ValueError:
+            pass
+    if response.headers.get("X-RateLimit-Remaining") == "0":
+        try:
+            return max(1, int(response.headers["X-RateLimit-Reset"]) - int(time.time()))
+        except (KeyError, ValueError):
+            pass
+    return None
+
+
+def _github_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> dict:
+    await _pace_github_request()
     response = await client.get(url, params=params)
     if response.status_code == 404:
         raise GitHubIngestionError(404, "Repository or file was not found on GitHub")
     if response.status_code == 409:
         raise GitHubIngestionError(409, "The GitHub repository is empty or cannot be read")
-    if response.status_code == 403:
-        raise GitHubIngestionError(429, "GitHub API rate limit reached or access was denied")
-    if response.status_code == 429:
-        raise GitHubIngestionError(429, "GitHub API rate limit reached")
+    if response.status_code in (403, 429):
+        try:
+            error_payload = response.json() if response.content else {}
+        except (ValueError, TypeError):
+            error_payload = {}
+        message = " ".join(str(error_payload.get("message", "")).lower().split()) if isinstance(error_payload, dict) else ""
+        retry_after = _rate_limit_retry_after(response)
+        is_rate_limited = (
+            response.status_code == 429
+            or retry_after is not None
+            or "rate limit" in message
+            or "secondary rate" in message
+        )
+        if is_rate_limited:
+            retry_after = retry_after or 60
+            raise GitHubIngestionError(
+                429,
+                f"GitHub rate limit reached. Try again in about {retry_after} seconds.",
+                retry_after=retry_after,
+            )
+        raise GitHubIngestionError(403, "GitHub denied access to this public repository")
     if response.is_error:
         raise GitHubIngestionError(502, "GitHub API could not load repository files")
-    return response.json()
+    try:
+        payload = response.json()
+    except (ValueError, TypeError) as error:
+        raise GitHubIngestionError(502, "GitHub returned an invalid JSON response") from error
+    if not isinstance(payload, dict):
+        raise GitHubIngestionError(502, "GitHub returned an unexpected response")
+    return payload
 
 
 async def _resolve_snapshot(
@@ -80,11 +154,7 @@ async def resolve_repository_snapshot(
     default_branch: str,
 ) -> RepositorySnapshot:
     """Resolve one immutable commit/tree pair before ingestion starts."""
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=_github_headers()) as client:
         return await _resolve_snapshot(client, owner, repository, default_branch)
 
 
@@ -204,11 +274,7 @@ async def iter_repository_files(
 ) -> AsyncIterator[dict[str, str | int]]:
     """Yield one safe source/document file at a time; no contents are stored."""
     file_stats = stats if stats is not None else RepositoryFileStats()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=_github_headers()) as client:
         async for repository_file in _iterate_repository_files(
             client, owner, repository, default_branch, file_stats, max_file_size, snapshot
         ):

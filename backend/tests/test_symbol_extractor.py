@@ -1,9 +1,24 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from app.ingestion.symbol_extractor import extract_symbols
 
 
 class SymbolExtractorTests(unittest.TestCase):
+    def test_parser_instances_are_safe_across_worker_threads(self):
+        barrier = Barrier(2)
+
+        def parse_on_worker(source: str):
+            barrier.wait(timeout=10)
+            return extract_symbols("worker.py", source)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(parse_on_worker, "def first():\n    return 1\n")
+            second = executor.submit(parse_on_worker, "def second():\n    return 2\n")
+            self.assertEqual(first.result(timeout=20).symbols[0].name, "first")
+            self.assertEqual(second.result(timeout=20).symbols[0].name, "second")
+
     CASES = {
         "javascript": (
             "src/app.js",

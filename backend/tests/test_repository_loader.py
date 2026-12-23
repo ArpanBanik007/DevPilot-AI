@@ -1,5 +1,7 @@
 import base64
+import os
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from app.ingestion.repository_loader import (
@@ -11,10 +13,12 @@ from app.ingestion.repository_loader import (
 
 
 class FakeResponse:
-    def __init__(self, payload: dict, status_code: int = 200):
+    def __init__(self, payload: dict, status_code: int = 200, headers: dict | None = None):
         self.payload = payload
         self.status_code = status_code
         self.is_error = status_code >= 400
+        self.headers = headers or {}
+        self.content = b"{}" if payload else b""
 
     def json(self) -> dict:
         return self.payload
@@ -44,14 +48,37 @@ def collect_async_iterator(async_iterator):
 
 
 class RepositoryLoaderTests(unittest.TestCase):
+    def setUp(self):
+        self.pace_patcher = patch("app.ingestion.repository_loader._request_interval_seconds", return_value=0)
+        self.pace_patcher.start()
+        self.addCleanup(self.pace_patcher.stop)
+
     def test_maps_github_not_found_conflict_and_rate_limit_responses(self):
-        for upstream_status, expected_status in ((404, 404), (409, 409), (403, 429), (429, 429)):
+        for upstream_status, expected_status in ((404, 404), (409, 409), (403, 403), (429, 429)):
             with self.subTest(upstream_status=upstream_status):
                 client = FakeClient(lambda path, params: FakeResponse({}, upstream_status))
                 request = _get_json(client, "https://api.github.com/repos/owner/repo")
                 with self.assertRaises(GitHubIngestionError) as raised:
                     request.send(None)
                 self.assertEqual(raised.exception.status_code, expected_status)
+
+    def test_rate_limit_error_preserves_retry_after_and_distinguishes_permissions(self):
+        limited = FakeClient(lambda path, params: FakeResponse(
+            {"message": "API rate limit exceeded"},
+            status_code=403,
+            headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000"},
+        ))
+        with self.assertRaises(GitHubIngestionError) as raised:
+            _get_json(limited, "https://api.github.com/repos/owner/repo").send(None)
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertIsNotNone(raised.exception.retry_after)
+
+        denied = FakeClient(lambda path, params: FakeResponse(
+            {"message": "Resource not accessible"}, status_code=403
+        ))
+        with self.assertRaises(GitHubIngestionError) as raised:
+            _get_json(denied, "https://api.github.com/repos/owner/repo").send(None)
+        self.assertEqual(raised.exception.status_code, 403)
 
     def test_falls_back_when_recursive_tree_is_truncated_and_filters_files(self):
         contents = {
