@@ -4,10 +4,6 @@ from pymongo.server_api import ServerApi
 
 from app.config import settings
 
-print(settings.MONGODB_DB_NAME)
-print(settings.MONGODB_URI)
-
-
 async def connect_to_mongodb():
     # Create MongoDB client
     client = AsyncMongoClient(
@@ -76,4 +72,29 @@ async def create_database_indexes(db):
     # Evaluations collection
     await db.evaluations.create_index(
         [("test_run_id", ASCENDING)]
+    )
+
+    # Repository source chunks: stable IDs make repeated commit ingestion idempotent.
+    await db.repository_chunks.create_index(
+        [("chunk_id", ASCENDING)],
+        unique=True,
+        name="repository_chunk_id_unique",
+    )
+    await db.repository_chunks.create_index(
+        [
+            ("repo_id", ASCENDING),
+            ("commit_id", ASCENDING),
+            ("file_path", ASCENDING),
+            ("start_line", ASCENDING),
+        ],
+        name="repository_commit_file_line",
+    )
+
+    # Only jobs with a commit SHA participate, preserving compatibility with
+    # any earlier indexing-job documents that predate repository ingestion.
+    await db.indexing_jobs.create_index(
+        [("repository_id", ASCENDING), ("commit_id", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"commit_id": {"$type": "string"}},
+        name="repository_commit_job_unique",
     )

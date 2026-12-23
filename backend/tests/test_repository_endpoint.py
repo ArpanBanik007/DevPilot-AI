@@ -6,7 +6,8 @@ from bson import ObjectId
 from fastapi import HTTPException
 from pymongo.errors import PyMongoError
 
-from app.api.v1.endpoints.repositories import get_repositories, ingest_repository
+from app.api.v1.endpoints.repositories import get_repositories
+from app.api.v1.endpoints.ingestion import start_repository_ingestion
 
 
 def run_immediate(coroutine):
@@ -95,11 +96,11 @@ class RepositoryEndpointTests(unittest.TestCase):
     def test_ingest_rejects_invalid_and_unknown_repository_ids(self):
         collection = FakeRepositoryCollection()
         with self.assertRaises(HTTPException) as invalid:
-            run_immediate(ingest_repository("invalid-id", fake_request(collection)))
+            run_immediate(start_repository_ingestion("invalid-id", fake_request(collection)))
         self.assertEqual(invalid.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as missing:
-            run_immediate(ingest_repository(str(ObjectId()), fake_request(collection)))
+            run_immediate(start_repository_ingestion(str(ObjectId()), fake_request(collection)))
         self.assertEqual(missing.exception.status_code, 404)
         self.assertEqual(collection.lookup["user_id"], "dev-user")
 

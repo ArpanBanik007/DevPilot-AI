@@ -7,7 +7,8 @@ from pathlib import PurePosixPath
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".scss",
-    ".json", ".md", ".yaml", ".yml", ".toml", ".sql",
+    ".json", ".md", ".yaml", ".yml", ".toml", ".sql", ".java",
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".go",
 }
 
 EXCLUDED_DIRECTORIES = {
@@ -20,14 +21,23 @@ EXCLUDED_FILENAMES = {
     "poetry.lock", "uv.lock", "pdm.lock", "cargo.lock", "composer.lock",
     "gemfile.lock", "go.sum", "credentials.json", "secrets.json",
     "id_rsa", "id_ed25519",
+    ".npmrc", ".pypirc", ".netrc", ".dockercfg", ".dockerconfigjson",
+    "auth.json", "token.json", "passwords.json", "service-account.json",
+    "serviceaccount.json",
 }
 
 SENSITIVE_NAME = re.compile(
-    r"(^|[._-])(secret|secrets|credential|credentials|private[-_]?key|"
-    r"token|tokens|password|api[-_]?key|auth)([._-]|$)",
+    r"(^|[._-])(secret|secrets|credential|credentials|private[-_]?key|api[-_]?key)([._-]|$)",
     re.IGNORECASE,
 )
-GENERATED_NAME = re.compile(r"(?:\.generated\.|\.gen\.|_generated\.)", re.IGNORECASE)
+SENSITIVE_CONFIG_NAME = re.compile(
+    r"(?:^|[._-])(?:token|tokens|password|passwd|auth)(?:[._-](?:local|prod|production|secret|secrets))?\.(?:json|ya?ml|toml|ini|cfg)$",
+    re.IGNORECASE,
+)
+GENERATED_NAME = re.compile(
+    r"(?:\.generated\.|\.gen\.|_generated\.|\.g\.(?:js|jsx|ts|tsx)$|_pb2(?:_grpc)?\.py$)",
+    re.IGNORECASE,
+)
 
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
@@ -37,8 +47,9 @@ SECRET_PATTERNS = (
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
     re.compile(
-        r"(?i)\b(?:api[_-]?key|client[_-]?secret|password|secret[_-]?key|"
-        r"access[_-]?token|auth[_-]?token)\b\s*[:=]\s*"
+        r"(?i)(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|"
+        r"client[_-]?secret|password|passwd|secret[_-]?(?:access[_-]?)?key|"
+        r"access[_-]?key|access[_-]?token|auth[_-]?token|token)\s*[:=]\s*"
         r"['\"]?([A-Za-z0-9/+_=-]{12,})"
     ),
 )
@@ -94,7 +105,7 @@ def should_include_file(path: str, size: int, max_file_size: int | None = None) 
         return False
     if GENERATED_NAME.search(lowered_name):
         return False
-    if SENSITIVE_NAME.search(filename):
+    if SENSITIVE_NAME.search(filename) or SENSITIVE_CONFIG_NAME.search(filename):
         return False
 
     return True

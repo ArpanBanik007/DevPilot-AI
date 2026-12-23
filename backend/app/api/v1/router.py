@@ -4,7 +4,8 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     health,
     db_health,
-    repositories
+    repositories,
+    ingestion,
 )
 
 
@@ -23,4 +24,9 @@ api_router.include_router(
 api_router.include_router(
     repositories.router,
     tags=["Repositories"]
+)
+
+api_router.include_router(
+    ingestion.router,
+    tags=["Repository Ingestion"]
 )

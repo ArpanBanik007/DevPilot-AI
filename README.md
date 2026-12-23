@@ -5,11 +5,13 @@ DeveloperPilot AI is a developer workspace prototype for connecting public GitHu
 ## Current features
 
 - Connect public GitHub repositories and list their saved metadata.
-- Load a repository's default branch file tree and filter source and documentation files.
+- Pin ingestion to one GitHub commit and load its default branch file tree.
 - Exclude generated directories, unsupported/binary files, oversized files, and common credential patterns.
-- Return ingestion counts without storing repository source contents.
+- Parse JavaScript, TypeScript/TSX, Python, Java, C/C++, and Go with Tree-sitter; create line-addressable function/class/documentation chunks.
+- Store chunk content and metadata in MongoDB and make repeated ingestion of the same commit idempotent.
+- Return ingestion counts without returning source contents in the API response.
 
-Authentication, private repositories, background ingestion, embeddings, and RAG are not implemented yet. Ingestion currently runs synchronously and uses GitHub's unauthenticated API.
+Authentication, private repositories, background jobs, embeddings, and RAG are not implemented yet. Ingestion currently runs synchronously and uses GitHub's unauthenticated API. Tree-sitter language grammars are downloaded and cached on first use; parsing falls back to line chunks if a grammar cannot load. Basic secret-pattern checks cannot identify every credential format, so repository code should still be treated as untrusted input.
 
 ## Project structure
 
@@ -65,9 +67,13 @@ Open `http://localhost:3000`. Use **Repositories** to connect a public GitHub UR
 
 - `POST /api/v1/repositories` - connect a public GitHub repository.
 - `GET /api/v1/repositories` - list connected repositories for the temporary `dev-user`.
-- `POST /api/v1/repositories/{repository_id}/ingest` - fetch and filter repository files, returning ingestion counts.
+- `POST /api/v1/repositories/{repository_id}/ingest` - fetch a commit-pinned tree, filter files, create chunks, save them in `repository_chunks`, and return ingestion counts. Completed commits return the existing job result.
 
-The file size limit defaults to 512 KiB and can be changed with `REPOSITORY_MAX_FILE_SIZE_BYTES` in the backend environment.
+Backend environment options (all optional):
+
+- `REPOSITORY_MAX_FILE_SIZE_BYTES` defaults to `524288` (512 KiB).
+- `REPOSITORY_CHUNK_MAX_LINES` defaults to `80`.
+- `REPOSITORY_CHUNK_OVERLAP_LINES` defaults to `8`.
 
 ## Tests
 
@@ -76,6 +82,8 @@ From `backend/`:
 ```powershell
 python -B -m unittest discover -s tests -v
 ```
+
+After connecting a public repository, click **Load repository files** in the dashboard. The API returns the commit SHA and counts; chunk text is stored only in MongoDB. Chunk documents are in the `repository_chunks` collection and job status/statistics are in `indexing_jobs`.
 
 From `frontend/`:
 

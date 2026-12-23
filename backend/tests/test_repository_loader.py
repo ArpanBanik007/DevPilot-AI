@@ -61,7 +61,9 @@ class RepositoryLoaderTests(unittest.TestCase):
         }
 
         def handler(path: str, params: dict | None = None) -> FakeResponse:
-            if path.endswith("/git/trees/main"):
+            if path.endswith("/commits/main"):
+                return FakeResponse({"sha": "commit-123", "commit": {"tree": {"sha": "sha-root"}}})
+            if path.endswith("/git/trees/sha-root") and params == {"recursive": "1"}:
                 return FakeResponse({"sha": "sha-root", "truncated": True, "tree": []})
             if path.endswith("/git/trees/sha-root"):
                 return FakeResponse({"tree": [
@@ -95,13 +97,16 @@ class RepositoryLoaderTests(unittest.TestCase):
         self.assertEqual(stats.total_files_found, 4)
         self.assertEqual(stats.files_included, 2)
         self.assertEqual(stats.files_excluded, 2)
+        self.assertEqual(stats.commit_id, "commit-123")
         self.assertTrue(all("content" in file for file in files))
 
     def test_declared_oversize_file_is_filtered_before_blob_request(self):
         blob_requests = []
 
         def handler(path: str, params: dict | None = None) -> FakeResponse:
-            if path.endswith("/git/trees/main"):
+            if path.endswith("/commits/main"):
+                return FakeResponse({"sha": "commit-456", "commit": {"tree": {"sha": "tree-456"}}})
+            if path.endswith("/git/trees/tree-456"):
                 return FakeResponse({"truncated": False, "tree": [
                     {"path": "large.py", "type": "blob", "sha": "sha-large", "size": 1001},
                 ]})
@@ -117,6 +122,7 @@ class RepositoryLoaderTests(unittest.TestCase):
         self.assertEqual(files, [])
         self.assertEqual(stats.files_excluded, 1)
         self.assertEqual(blob_requests, [])
+        self.assertEqual(stats.commit_id, "commit-456")
 
 
 if __name__ == "__main__":

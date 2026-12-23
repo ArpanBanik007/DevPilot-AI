@@ -28,9 +28,17 @@ class GitHubIngestionError(Exception):
 
 @dataclass
 class RepositoryFileStats:
+    commit_id: str | None = None
     total_files_found: int = 0
     files_included: int = 0
     files_excluded: int = 0
+    failed_files: int = 0
+
+
+@dataclass(frozen=True)
+class RepositorySnapshot:
+    commit_id: str
+    tree_sha: str
 
 
 async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> dict:
@@ -48,17 +56,48 @@ async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = N
     return response.json()
 
 
+async def _resolve_snapshot(
+    client: httpx.AsyncClient,
+    owner: str,
+    repository: str,
+    default_branch: str,
+) -> RepositorySnapshot:
+    repo_path = f"repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
+    commit = await _get_json(
+        client,
+        f"{GITHUB_API}/{repo_path}/commits/{quote(default_branch, safe='')}",
+    )
+    commit_id = commit.get("sha")
+    tree_sha = commit.get("commit", {}).get("tree", {}).get("sha")
+    if not isinstance(commit_id, str) or not commit_id or not isinstance(tree_sha, str) or not tree_sha:
+        raise GitHubIngestionError(502, "GitHub returned incomplete commit metadata")
+    return RepositorySnapshot(commit_id=commit_id, tree_sha=tree_sha)
+
+
+async def resolve_repository_snapshot(
+    owner: str,
+    repository: str,
+    default_branch: str,
+) -> RepositorySnapshot:
+    """Resolve one immutable commit/tree pair before ingestion starts."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=headers) as client:
+        return await _resolve_snapshot(client, owner, repository, default_branch)
+
+
 async def _tree_blobs(
     client: httpx.AsyncClient,
     owner: str,
     repository: str,
-    branch: str,
+    tree_sha: str,
 ) -> AsyncIterator[dict]:
     repo_path = f"repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
-    branch_ref = quote(branch, safe="")
     initial = await _get_json(
         client,
-        f"{GITHUB_API}/{repo_path}/git/trees/{branch_ref}",
+        f"{GITHUB_API}/{repo_path}/git/trees/{quote(tree_sha, safe='')}",
         params={"recursive": "1"},
     )
 
@@ -97,9 +136,12 @@ async def _iterate_repository_files(
     default_branch: str,
     stats: RepositoryFileStats,
     max_file_size: int | None = None,
+    snapshot: RepositorySnapshot | None = None,
 ) -> AsyncIterator[dict[str, str | int]]:
+    snapshot = snapshot or await _resolve_snapshot(client, owner, repository, default_branch)
+    stats.commit_id = snapshot.commit_id
     file_size_limit = max_file_size if max_file_size is not None else get_max_file_size_bytes()
-    async for entry in _tree_blobs(client, owner, repository, default_branch):
+    async for entry in _tree_blobs(client, owner, repository, snapshot.tree_sha):
         path = entry.get("path", "")
         size = entry.get("size", 0)
         stats.total_files_found += 1
@@ -115,7 +157,13 @@ async def _iterate_repository_files(
             continue
 
         repo_path = f"repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
-        blob = await _get_json(client, f"{GITHUB_API}/{repo_path}/git/blobs/{quote(blob_sha, safe='')}")
+        try:
+            blob = await _get_json(client, f"{GITHUB_API}/{repo_path}/git/blobs/{quote(blob_sha, safe='')}")
+        except GitHubIngestionError as error:
+            if error.status_code == 404:
+                stats.failed_files += 1
+                continue
+            raise
         try:
             encoded_content = blob.get("content", "")
             if blob.get("encoding") != "base64" or not isinstance(encoded_content, str):
@@ -152,6 +200,7 @@ async def iter_repository_files(
     default_branch: str,
     stats: RepositoryFileStats | None = None,
     max_file_size: int | None = None,
+    snapshot: RepositorySnapshot | None = None,
 ) -> AsyncIterator[dict[str, str | int]]:
     """Yield one safe source/document file at a time; no contents are stored."""
     file_stats = stats if stats is not None else RepositoryFileStats()
@@ -161,6 +210,6 @@ async def iter_repository_files(
     }
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers=headers) as client:
         async for repository_file in _iterate_repository_files(
-            client, owner, repository, default_branch, file_stats, max_file_size
+            client, owner, repository, default_branch, file_stats, max_file_size, snapshot
         ):
             yield repository_file
