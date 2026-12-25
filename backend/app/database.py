@@ -89,6 +89,15 @@ async def create_database_indexes(db):
         ],
         name="repository_commit_file_line",
     )
+    await db.repository_chunks.create_index(
+        [
+            ("repo_id", ASCENDING),
+            ("commit_id", ASCENDING),
+            ("indexing_status", ASCENDING),
+            ("embedding_model_version", ASCENDING),
+        ],
+        name="repository_chunk_index_claim",
+    )
 
     # Only jobs with a commit SHA participate, preserving compatibility with
     # any earlier indexing-job documents that predate repository ingestion.

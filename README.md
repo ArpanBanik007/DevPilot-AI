@@ -11,7 +11,7 @@ DeveloperPilot AI is a developer workspace prototype for connecting public GitHu
 - Store chunk content and metadata in MongoDB and make repeated ingestion of the same commit idempotent.
 - Return ingestion counts without returning source contents in the API response.
 
-Authentication, private repositories, background jobs, embeddings, and RAG are not implemented yet. Ingestion currently runs synchronously and uses GitHub's unauthenticated API. Tree-sitter language grammars are downloaded and cached on first use; parsing falls back to line chunks if a grammar cannot load. Basic secret-pattern checks cannot identify every credential format, so repository code should still be treated as untrusted input.
+Authentication, private repositories, background jobs, and RAG are not implemented yet. Ingestion currently runs synchronously and uses GitHub's unauthenticated API. Tree-sitter language grammars are downloaded and cached on first use; parsing falls back to line chunks if a grammar cannot load. Basic secret-pattern checks cannot identify every credential format, so repository code should still be treated as untrusted input. Step 7 embedding/indexing and Step 8 BM25 plus hybrid retrieval are available through the backend API; the frontend does not yet expose those actions.
 
 ## Project structure
 
@@ -65,11 +65,21 @@ Open `http://localhost:3000`. Use **Repositories** to connect a public GitHub UR
 
 ## Repository API
 
+Hybrid indexing and search endpoints:
+
+- `POST /api/v1/repositories/{repository_id}/index` - index chunks from the latest completed ingestion, or a request body with `commit_id`.
+- `POST /api/v1/repositories/{repository_id}/search` - hybrid semantic + BM25 search. Request body: `{"query":"Where is user password checked?","top_k":10}`; `commit_id` is optional.
+
 - `POST /api/v1/repositories` - connect a public GitHub repository.
 - `GET /api/v1/repositories` - list connected repositories for the temporary `dev-user`.
 - `POST /api/v1/repositories/{repository_id}/ingest` - fetch a commit-pinned tree, filter files, create chunks, save them in `repository_chunks`, and return ingestion counts. Completed commits return the existing job result.
 
 Backend environment options (all optional):
+
+- `MILVUS_URI` and `MILVUS_TOKEN` configure Zilliz Cloud. With neither value set, FastAPI still starts, while indexing and hybrid-search requests return a configuration error. Set both values for a connection; credentials are read only by the backend.
+- Milvus uses the `developerpilot_code_chunks` collection with a 384-dimensional COSINE vector index; the model defaults to `sentence-transformers/all-MiniLM-L6-v2`.
+- Indexing uses MongoDB chunk leases (`INDEXING_LEASE_SECONDS`) and retries failed work up to `INDEXING_MAX_RETRIES`. Expired leases can be reclaimed. Milvus entities use deterministic IDs, and MongoDB is marked indexed only after Milvus confirms the full upsert batch. Chunks previously marked indexed without a `vector_store` marker are re-indexed into Milvus automatically.
+- BM25 indexes are cached per repository/commit and completed-ingestion generation. A new completed generation or detected re-index invalidates stale in-process entries; process restarts rebuild indexes from MongoDB.
 
 - `REPOSITORY_MAX_FILE_SIZE_BYTES` defaults to `524288` (512 KiB).
 - `REPOSITORY_CHUNK_MAX_LINES` defaults to `80`.
@@ -86,6 +96,8 @@ python -B -m unittest discover -s tests -v
 ```
 
 After connecting a public repository, click **Load repository files** in the dashboard. The API returns the commit SHA and counts; chunk text is stored only in MongoDB. Chunk documents are in the `repository_chunks` collection and job status/statistics are in `indexing_jobs`.
+
+To create vectors, configure `MILVUS_URI` and `MILVUS_TOKEN`, then call the repository `/index` endpoint after ingestion. The first indexing request downloads the configured Sentence Transformer model if it is not cached locally. It embeds MongoDB chunks, upserts deterministic IDs into Zilliz Cloud, and then marks those chunks indexed in MongoDB. Search with the `/search` endpoint; results combine Milvus semantic search and BM25 keyword search through reciprocal rank fusion. The current BM25 cache is in-process and rebuilds from MongoDB after a new completed ingestion generation, a successful re-index, or a backend restart.
 
 From `frontend/`:
 

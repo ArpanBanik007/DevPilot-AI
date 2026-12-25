@@ -1,8 +1,10 @@
 """Validated metadata stored for a repository source chunk."""
 
 from datetime import datetime, timezone
+import hashlib
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from bson import ObjectId
 
 
@@ -21,6 +23,22 @@ class RepositoryChunk(BaseModel):
     language: str = Field(min_length=1)
     content: str = Field(min_length=1)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    indexing_status: Literal["pending", "indexing", "indexed", "failed"] = "pending"
+    content_hash: str | None = None
+    indexed_content_hash: str | None = None
+    embedding_model_version: str | None = None
+    vector_store: Literal["milvus"] | None = None
+    indexed_at: datetime | None = None
+    last_error: str | None = None
+    retry_count: int = Field(default=0, ge=0)
+    indexing_lease_id: str | None = None
+    indexing_lease_expires_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def populate_content_hash(self):
+        if not self.content_hash:
+            self.content_hash = hashlib.sha256(self.content.encode("utf-8")).hexdigest()
+        return self
 
     @field_validator("repo_id")
     @classmethod

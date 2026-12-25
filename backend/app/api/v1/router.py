@@ -6,6 +6,8 @@ from app.api.v1.endpoints import (
     db_health,
     repositories,
     ingestion,
+    indexing,
+    retrieval,
 )
 
 
@@ -30,3 +32,6 @@ api_router.include_router(
     ingestion.router,
     tags=["Repository Ingestion"]
 )
+
+api_router.include_router(indexing.router, tags=["Repository Indexing"])
+api_router.include_router(retrieval.router, tags=["Repository Retrieval"])

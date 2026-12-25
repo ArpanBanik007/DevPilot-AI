@@ -1,5 +1,6 @@
 
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +11,9 @@ from app.database import (
     connect_to_mongodb,
     create_database_indexes
 )
+from app.db.milvus import close_milvus_client, create_milvus_client
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -25,11 +29,22 @@ async def lifespan(app: FastAPI):
     # Create indexes
     await create_database_indexes(db)
 
+    # Mongo-backed routes can work without Milvus configured. Index routes
+    # check this state and return a clear 503 instead of pretending to index.
+    app.state.milvus_client = None
+    app.state.milvus_error = None
+    try:
+        app.state.milvus_client = await create_milvus_client()
+    except Exception as error:
+        app.state.milvus_error = type(error).__name__
+        logger.warning("Milvus is unavailable during startup (%s)", type(error).__name__)
+
     print("MongoDB connected successfully!")
 
     yield
 
     # Close connection when server stops
+    await close_milvus_client(getattr(app.state, "milvus_client", None))
     await client.close()
 
     print("MongoDB connection closed!")
