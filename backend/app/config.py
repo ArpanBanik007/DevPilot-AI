@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     MILVUS_URI: str | None = None
     MILVUS_TOKEN: str | None = None
+    GITHUB_TOKEN: str | None = None
 
     EMBEDDING_MODEL_NAME: str = "sentence-transformers/all-MiniLM-L6-v2"
     EMBEDDING_MODEL_REVISION: str = "main"

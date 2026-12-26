@@ -62,6 +62,11 @@ class RepositoryLoaderTests(unittest.TestCase):
                     request.send(None)
                 self.assertEqual(raised.exception.status_code, expected_status)
 
+    def test_github_token_from_settings_is_used_for_api_requests(self):
+        with patch("app.ingestion.repository_loader.settings.GITHUB_TOKEN", "test-token"):
+            from app.ingestion.repository_loader import _github_headers
+            self.assertEqual(_github_headers()["Authorization"], "Bearer test-token")
+
     def test_rate_limit_error_preserves_retry_after_and_distinguishes_permissions(self):
         limited = FakeClient(lambda path, params: FakeResponse(
             {"message": "API rate limit exceeded"},
@@ -124,6 +129,13 @@ class RepositoryLoaderTests(unittest.TestCase):
         self.assertEqual(stats.total_files_found, 4)
         self.assertEqual(stats.files_included, 2)
         self.assertEqual(stats.files_excluded, 2)
+        self.assertEqual(stats.supported_files, 3)
+        self.assertEqual(stats.files_accepted, 2)
+        self.assertEqual(stats.files_downloaded, 2)
+        self.assertEqual(stats.excluded_by_reason, {
+            "sensitive_or_dependency_filename": 1,
+            "excluded_directory": 1,
+        })
         self.assertEqual(stats.commit_id, "commit-123")
         self.assertTrue(all("content" in file for file in files))
 
@@ -148,6 +160,7 @@ class RepositoryLoaderTests(unittest.TestCase):
 
         self.assertEqual(files, [])
         self.assertEqual(stats.files_excluded, 1)
+        self.assertEqual(stats.excluded_by_reason, {"file_size_limit": 1})
         self.assertEqual(blob_requests, [])
         self.assertEqual(stats.commit_id, "commit-456")
 

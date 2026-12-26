@@ -11,7 +11,7 @@ from app.ingestion.file_filter import (
 class FileFilterTests(unittest.TestCase):
     def test_includes_supported_source_file(self):
         self.assertTrue(should_include_file("src/main.py", 120, max_file_size=1000))
-        for path in ("src/Main.java", "src/main.c", "include/main.hpp", "cmd/main.go"):
+        for path in ("src/Main.java", "src/main.c", "include/main.hpp", "cmd/main.go", "docs/guide.mdx"):
             with self.subTest(path=path):
                 self.assertTrue(should_include_file(path, 120, max_file_size=1000))
 

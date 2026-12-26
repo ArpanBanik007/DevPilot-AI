@@ -6,16 +6,19 @@ import asyncio
 from dataclasses import dataclass
 import os
 import time
+from pathlib import PurePosixPath
 from typing import AsyncIterator
 from urllib.parse import quote
 
 import httpx
 
+from app.config import settings
 from app.ingestion.file_filter import (
+    ALLOWED_EXTENSIONS,
     contains_sensitive_content,
+    file_exclusion_reason,
     get_max_file_size_bytes,
     is_binary_content,
-    should_include_file,
 )
 
 
@@ -39,6 +42,16 @@ class RepositoryFileStats:
     files_included: int = 0
     files_excluded: int = 0
     failed_files: int = 0
+    supported_files: int = 0
+    files_accepted: int = 0
+    files_downloaded: int = 0
+    excluded_by_reason: dict[str, int] | None = None
+
+    def record_exclusion(self, reason: str) -> None:
+        self.files_excluded += 1
+        if self.excluded_by_reason is None:
+            self.excluded_by_reason = {}
+        self.excluded_by_reason[reason] = self.excluded_by_reason.get(reason, 0) + 1
 
 
 @dataclass(frozen=True)
@@ -85,7 +98,7 @@ def _github_headers() -> dict[str, str]:
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    token = os.getenv("GITHUB_TOKEN", "").strip()
+    token = (settings.GITHUB_TOKEN or os.getenv("GITHUB_TOKEN", "")).strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers
@@ -216,14 +229,22 @@ async def _iterate_repository_files(
         size = entry.get("size", 0)
         stats.total_files_found += 1
 
+        if isinstance(path, str) and isinstance(size, int):
+            # Keep the extension count distinct from the final path/size decision.
+            if PurePosixPath(path).suffix.lower() in ALLOWED_EXTENSIONS:
+                stats.supported_files += 1
+            reason = file_exclusion_reason(path, size, file_size_limit)
+        else:
+            reason = "invalid_tree_entry"
         # Apply path and declared-size filters before downloading file data.
-        if not isinstance(path, str) or not isinstance(size, int) or not should_include_file(path, size, file_size_limit):
-            stats.files_excluded += 1
+        if reason is not None:
+            stats.record_exclusion(reason)
             continue
+        stats.files_accepted += 1
 
         blob_sha = entry.get("sha")
         if not blob_sha:
-            stats.files_excluded += 1
+            stats.record_exclusion("missing_blob_sha")
             continue
 
         repo_path = f"repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
@@ -232,6 +253,9 @@ async def _iterate_repository_files(
         except GitHubIngestionError as error:
             if error.status_code == 404:
                 stats.failed_files += 1
+                if stats.excluded_by_reason is None:
+                    stats.excluded_by_reason = {}
+                stats.excluded_by_reason["github_blob_not_found"] = stats.excluded_by_reason.get("github_blob_not_found", 0) + 1
                 continue
             raise
         try:
@@ -240,19 +264,24 @@ async def _iterate_repository_files(
                 raise ValueError("Unsupported GitHub blob encoding")
             raw_content = base64.b64decode("".join(encoded_content.split()), validate=True)
         except (binascii.Error, ValueError, TypeError):
-            stats.files_excluded += 1
+            stats.record_exclusion("invalid_blob_encoding")
             continue
 
+        stats.files_downloaded += 1
         if len(raw_content) > file_size_limit:
-            stats.files_excluded += 1
+            stats.record_exclusion("file_size_limit_after_download")
             continue
         if is_binary_content(raw_content):
-            stats.files_excluded += 1
+            stats.record_exclusion("binary_content")
             continue
 
-        content = raw_content.decode("utf-8")
+        try:
+            content = raw_content.decode("utf-8")
+        except UnicodeDecodeError:
+            stats.record_exclusion("invalid_utf8")
+            continue
         if contains_sensitive_content(content):
-            stats.files_excluded += 1
+            stats.record_exclusion("sensitive_content")
             continue
 
         stats.files_included += 1

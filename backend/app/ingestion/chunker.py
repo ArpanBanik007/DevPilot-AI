@@ -10,6 +10,18 @@ from app.ingestion.symbol_extractor import CodeSymbol, SymbolExtraction
 MARKDOWN_HEADING = re.compile(r"^#{1,6}\s+\S.*$", re.MULTILINE)
 DEFAULT_CHUNK_MAX_LINES = 80
 DEFAULT_CHUNK_OVERLAP_LINES = 8
+FALLBACK_LANGUAGE_BY_EXTENSION = {
+    ".html": "html", ".css": "css", ".scss": "scss", ".json": "json",
+    ".sql": "sql", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml",
+    ".md": "markdown", ".markdown": "markdown", ".mdx": "markdown",
+}
+
+
+def resolve_file_language(file_path: str, parsed_language: str | None = None) -> str:
+    """Keep useful language metadata even when a grammar is unavailable."""
+    if parsed_language:
+        return parsed_language
+    return FALLBACK_LANGUAGE_BY_EXTENSION.get(os.path.splitext(file_path)[1].lower(), "text")
 
 
 def get_chunk_settings() -> tuple[int, int]:
@@ -156,12 +168,13 @@ def chunk_file(
         return []
 
     lines = content.splitlines()
-    if file_path.lower().endswith((".md", ".markdown")):
+    language = resolve_file_language(file_path, extraction.language)
+    if file_path.lower().endswith((".md", ".markdown", ".mdx")):
         drafts = _markdown_chunks(lines, max_lines, overlap_lines)
     elif extraction.parse_error:
-        drafts = _split_range(lines, 1, len(lines), max_lines, overlap_lines, extraction.language or "text")
+        drafts = _split_range(lines, 1, len(lines), max_lines, overlap_lines, language)
     elif not extraction.symbols and not extraction.top_level_spans:
-        drafts = _split_range(lines, 1, len(lines), max_lines, overlap_lines, extraction.language or "text")
+        drafts = _split_range(lines, 1, len(lines), max_lines, overlap_lines, language)
     else:
         drafts = []
         classes = sorted(
@@ -182,7 +195,7 @@ def chunk_file(
             ), key=lambda symbol: (symbol.start_line, symbol.end_line))
 
             if class_length <= max_lines or not methods:
-                drafts.extend(_emit_symbol(lines, class_symbol, max_lines, overlap_lines, extraction.language or "text"))
+                drafts.extend(_emit_symbol(lines, class_symbol, max_lines, overlap_lines, language))
                 processed_symbols.add((class_symbol.name, class_symbol.start_line, class_symbol.end_line))
                 continue
 
@@ -191,15 +204,15 @@ def chunk_file(
                 if method.start_line > cursor:
                     drafts.extend(_split_range(
                         lines, cursor, method.start_line - 1, max_lines, overlap_lines,
-                        extraction.language or "text", class_symbol.name, "class", class_symbol.parent_symbol,
+                        language, class_symbol.name, "class", class_symbol.parent_symbol,
                     ))
-                drafts.extend(_emit_symbol(lines, method, max_lines, overlap_lines, extraction.language or "text"))
+                drafts.extend(_emit_symbol(lines, method, max_lines, overlap_lines, language))
                 processed_symbols.add((method.name, method.start_line, method.end_line))
                 cursor = max(cursor, method.end_line + 1)
             if cursor <= class_symbol.end_line:
                 drafts.extend(_split_range(
                     lines, cursor, class_symbol.end_line, max_lines, overlap_lines,
-                    extraction.language or "text", class_symbol.name, "class", class_symbol.parent_symbol,
+                    language, class_symbol.name, "class", class_symbol.parent_symbol,
                 ))
             processed_symbols.add((class_symbol.name, class_symbol.start_line, class_symbol.end_line))
 
@@ -209,13 +222,13 @@ def chunk_file(
                 continue
             if any(start <= symbol.start_line and symbol.end_line <= end for start, end in class_ranges):
                 continue
-            drafts.extend(_emit_symbol(lines, symbol, max_lines, overlap_lines, extraction.language or "text"))
+            drafts.extend(_emit_symbol(lines, symbol, max_lines, overlap_lines, language))
 
         for start, end in _top_level_groups(extraction, max_lines):
             if any(class_start <= start and end <= class_end for class_start, class_end in class_ranges):
                 continue
             drafts.extend(_split_range(
-                lines, start, end, max_lines, overlap_lines, extraction.language or "text",
+                lines, start, end, max_lines, overlap_lines, language,
                 symbol_type="module",
             ))
 

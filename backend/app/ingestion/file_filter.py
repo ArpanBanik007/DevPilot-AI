@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".scss",
-    ".json", ".md", ".yaml", ".yml", ".toml", ".sql", ".java",
+    ".json", ".md", ".mdx", ".yaml", ".yml", ".toml", ".sql", ".java",
     ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".go",
 }
 
@@ -83,32 +83,41 @@ def _safe_path_parts(path: str) -> tuple[str, ...] | None:
     return candidate.parts
 
 
-def should_include_file(path: str, size: int, max_file_size: int | None = None) -> bool:
-    """Return whether a repository path is safe and useful to fetch."""
+def file_exclusion_reason(path: str, size: int, max_file_size: int | None = None) -> str | None:
+    """Return a stable, content-free reason when a path should be excluded."""
     parts = _safe_path_parts(path)
     if parts is None or not parts or size < 0:
-        return False
+        return "unsafe_path_or_size"
 
     if any(part.lower() in EXCLUDED_DIRECTORIES for part in parts[:-1]):
-        return False
+        return "excluded_directory"
 
     filename = parts[-1]
     lowered_name = filename.lower()
     suffix = PurePosixPath(filename).suffix.lower()
     limit = max_file_size if max_file_size is not None else get_max_file_size_bytes()
 
-    if size > limit or suffix not in ALLOWED_EXTENSIONS or suffix in _BINARY_EXTENSIONS:
-        return False
     if lowered_name.startswith(".env") or lowered_name in EXCLUDED_FILENAMES:
-        return False
-    if lowered_name.endswith((".min.js", ".min.css", ".map")):
-        return False
-    if GENERATED_NAME.search(lowered_name):
-        return False
+        return "sensitive_or_dependency_filename"
     if SENSITIVE_NAME.search(filename) or SENSITIVE_CONFIG_NAME.search(filename):
-        return False
+        return "sensitive_filename"
+    if size > limit:
+        return "file_size_limit"
+    if suffix not in ALLOWED_EXTENSIONS:
+        return "unsupported_extension"
+    if suffix in _BINARY_EXTENSIONS:
+        return "binary_extension"
+    if lowered_name.endswith((".min.js", ".min.css", ".map")):
+        return "generated_or_minified_file"
+    if GENERATED_NAME.search(lowered_name):
+        return "generated_or_minified_file"
 
-    return True
+    return None
+
+
+def should_include_file(path: str, size: int, max_file_size: int | None = None) -> bool:
+    """Return whether a repository path is safe and useful to fetch."""
+    return file_exclusion_reason(path, size, max_file_size) is None
 
 
 def is_binary_content(content: bytes) -> bool:

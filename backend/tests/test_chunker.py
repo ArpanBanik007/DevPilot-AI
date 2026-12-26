@@ -34,6 +34,20 @@ class ChunkerTests(unittest.TestCase):
         self.assertEqual(chunks[0].start_line, 1)
         self.assertEqual(chunks[1].start_line, 4)
 
+    def test_mdx_uses_heading_aware_fallback_chunking(self):
+        source = "# Intro\nSome text.\n\n## Setup\nInstall it."
+        chunks = chunk_file("docs/guide.mdx", source, extract_symbols("docs/guide.mdx", source), 20, 0)
+        self.assertEqual([chunk.symbol_name for chunk in chunks], ["Intro", "Setup"])
+        self.assertTrue(all(chunk.content.strip() for chunk in chunks))
+
+    def test_json_fallback_keeps_json_language_and_source_lines(self):
+        source = '{\n  "name": "DeveloperPilot",\n  "enabled": true\n}'
+        chunks = chunk_file("config/settings.json", source, extract_symbols("config/settings.json", source), 20, 0)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].language, "json")
+        self.assertEqual(chunks[0].start_line, 1)
+        self.assertEqual(chunks[0].end_line, 4)
+
     def test_fallback_splits_unknown_or_unparseable_files_without_dropping_lines(self):
         source = "alpha\nbeta\ngamma\ndelta\nepsilon"
         extraction = extract_symbols("data.txt", source)

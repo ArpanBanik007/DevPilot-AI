@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -23,6 +25,11 @@ class RetrievalResult(BaseModel):
     retrieval_sources: list[str]
     source_ranks: dict[str, int]
     source_scores: dict[str, float]
+    match_type: Literal["exact_identifier", "hybrid", "semantic_neighbor", "keyword"] = "hybrid"
+    matched_identifiers: list[str] = Field(default_factory=list)
+    matched_fields: list[str] = Field(default_factory=list)
+    is_test_file: bool = False
+    quality_adjustments: list[str] = Field(default_factory=list)
 
 
 class RetrievalResponse(BaseModel):

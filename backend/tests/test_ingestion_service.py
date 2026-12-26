@@ -49,6 +49,8 @@ class FakeChunks:
 
     async def bulk_write(self, operations, ordered=False):
         self.operations.extend(operations)
+        first = len(self.operations) - len(operations)
+        return SimpleNamespace(upserted_ids={first + index: str(index) for index in range(len(operations))})
 
 
 class IngestionServiceTests(unittest.TestCase):
@@ -81,13 +83,58 @@ class IngestionServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["commit_id"], "commit-1")
         self.assertEqual(result["processed_files"], 1)
+        self.assertEqual(result["parser_successes"], 1)
+        self.assertEqual(result["symbols_extracted"], 1)
         self.assertGreater(result["total_chunks"], 0)
+        self.assertEqual(result["chunks_generated"], result["total_chunks"])
+        self.assertEqual(result["chunks_inserted"], result["total_chunks"])
+        self.assertEqual(result["chunks_skipped"], 0)
+        self.assertEqual(result["per_file_chunks"][0]["file_path"], "src/app.py")
+        self.assertEqual(result["per_file_chunks"][0]["chunks_generated"], result["total_chunks"])
         self.assertEqual(len(chunks.operations), result["total_chunks"])
         self.assertEqual(jobs.document["status"], "completed")
         self.assertEqual(jobs.document["files_included"], 1)
 
         self.assertTrue(repeated["already_ingested"])
         self.assertEqual(len(chunks.operations), result["total_chunks"])
+
+    def test_partial_failure_persists_diagnostics_for_safe_retry(self):
+        repository_id = str(ObjectId())
+        repository = {
+            "_id": ObjectId(repository_id), "user_id": "dev-user", "private": False,
+            "owner_login": "owner", "name": "repo", "default_branch": "main",
+        }
+        jobs, chunks = FakeJobs(), FakeChunks()
+        db = SimpleNamespace(repositories=FakeRepositories(repository), indexing_jobs=jobs,
+                             repository_chunks=chunks)
+
+        async def files(*args, **kwargs):
+            stats = args[3]
+            stats.total_files_found = 2
+            stats.supported_files = 2
+            stats.files_accepted = 2
+            stats.files_downloaded = 1
+            stats.files_included = 1
+            yield {"path": "src/app.py", "content": "def greet():\n    return 'hi'\n", "size": 29}
+            raise RuntimeError("simulated GitHub transport interruption")
+
+        async def no_thread(function, *args):
+            return function(*args)
+
+        with patch("app.services.ingestion_service.resolve_repository_snapshot",
+                   return_value=RepositorySnapshot("commit-2", "tree-2")), \
+             patch("app.services.ingestion_service.iter_repository_files", side_effect=files), \
+             patch("app.services.ingestion_service.asyncio.to_thread", side_effect=no_thread):
+            with self.assertRaises(RuntimeError):
+                run_immediate(ingest_repository(db, repository_id))
+
+        self.assertEqual(jobs.document["status"], "failed")
+        self.assertEqual(jobs.document["total_files_found"], 2)
+        self.assertGreater(jobs.document["chunks_generated"], 0)
+        self.assertEqual(jobs.document["chunks_failed"], jobs.document["chunks_generated"])
+        self.assertEqual(jobs.document["per_file_chunks"][0]["file_path"], "src/app.py")
+        self.assertEqual(jobs.document["per_file_chunks"][0]["chunks_failed"], jobs.document["chunks_generated"])
+        self.assertEqual(chunks.operations, [])
 
 
 if __name__ == "__main__":
