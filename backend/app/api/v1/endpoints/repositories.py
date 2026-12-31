@@ -4,8 +4,10 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pymongo.errors import PyMongoError
 
+from app.ingestion.github_connector import GitHubRepositoryError
 from app.schemas.repository import RepositoryCreate
 from app.services.repository_service import (
+    RepositoryConnectionError,
     connect_repository,
     get_connected_repositories,
 )
@@ -49,17 +51,21 @@ async def add_repository(
             "repository": repository
         }
 
-    except ValueError as error:
-
-        message = str(error)
-
-        status_code = 409 if "already connected" in message else 400
-
+    except RepositoryConnectionError as error:
         raise HTTPException(
-            status_code=status_code,
-            detail=message
-        )
-
+            status_code=error.status_code,
+            detail=str(error),
+        ) from error
+    except GitHubRepositoryError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=str(error),
+        ) from error
+    except httpx.TimeoutException as error:
+        raise HTTPException(
+            status_code=504,
+            detail="GitHub API request timed out",
+        ) from error
     except httpx.HTTPError as error:
         raise HTTPException(
             status_code=502,

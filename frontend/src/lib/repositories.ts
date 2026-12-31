@@ -1,7 +1,10 @@
 export type Repository = {
   id: string; name: string; full_name: string; owner_login: string; repo_url: string;
+  github_repo_id?: number | string; private?: boolean; visibility?: 'public' | 'private' | 'unknown';
+  connection_status?: string;
   description: string | null; language: string | null; stargazers_count: number;
   forks_count: number; open_issues_count: number; default_branch: string;
+  indexing_status?: string; indexed_commit_id?: string | null;
 };
 
 export type IngestionResult = {

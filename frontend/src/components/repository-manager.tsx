@@ -61,6 +61,29 @@ export function RepositoryManager({ compact = false }: { compact?: boolean }) {
 
   const visibleRepositories = repositories.slice(0, compact ? 3 : undefined);
 
+  function indexingLabel(status?: string) {
+    if (!status) return 'Status unavailable';
+    const labels: Record<string, string> = {
+      not_indexed: 'Not indexed',
+      no_chunks: 'No supported files',
+      ingesting: 'Processing',
+      pending: 'Pending indexing',
+      indexing: 'Indexing',
+      indexed: 'Indexed',
+      partially_indexed: 'Partially indexed',
+      failed: 'Failed',
+      ingestion_failed: 'Ingestion failed',
+    };
+    return labels[status] ?? 'Status unavailable';
+  }
+
+  function indexingTone(status?: string) {
+    if (status === 'indexed') return 'bg-emerald-50 text-emerald-700';
+    if (status === 'failed' || status === 'ingestion_failed') return 'bg-rose-50 text-rose-700';
+    if (!status || status === 'not_indexed' || status === 'no_chunks') return 'bg-slate-100 text-slate-600';
+    return 'bg-amber-50 text-amber-800';
+  }
+
   return <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-card">
     {compact && <div className="grid grid-cols-2 gap-3 border-b border-line p-4 sm:grid-cols-4">
       {[
@@ -78,7 +101,8 @@ export function RepositoryManager({ compact = false }: { compact?: boolean }) {
       const result = ingestionResults[repository.id];
       const ingestionError = ingestionErrors[repository.id];
       const isIngesting = ingestingId === repository.id;
-      return <article key={repository.id} className="rounded-xl border border-line p-4"><div className="flex items-start gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700"><Code2 size={17}/></span><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><h3 className="truncate text-xs font-bold">{repository.name}</h3><span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[9px] font-semibold text-emerald-700"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500"/>Connected</span></div><a href={repository.repo_url} target="_blank" rel="noreferrer" className="mt-1 inline-flex max-w-full items-center gap-1 truncate text-[10px] text-muted hover:text-violet">{repository.full_name}<ExternalLink size={11}/></a><p className="mt-2 min-h-8 text-[11px] leading-4 text-muted">{repository.description || 'No description provided.'}</p><div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[10px] text-slate-500"><span>{repository.language || 'Language not specified'}</span><span className="inline-flex items-center gap-1"><Star size={11}/>{repository.stargazers_count}</span><span className="inline-flex items-center gap-1"><GitFork size={11}/>{repository.forks_count}</span><span>{repository.open_issues_count} issues</span><span className="inline-flex items-center gap-1"><GitBranch size={11}/>{repository.default_branch}</span></div><button type="button" onClick={() => void handleIngest(repository.id)} disabled={Boolean(ingestingId)} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-[10px] font-semibold text-slate-700 disabled:opacity-60">{isIngesting ? <><LoaderCircle size={12} className="animate-spin"/>Loading files...</> : <><FolderDown size={12}/>{result ? 'Load files again' : 'Load repository files'}</>}</button>{ingestionError && <p role="alert" className="mt-2 text-[10px] text-rose-700">{ingestionError}</p>}{result && <p role="status" className="mt-2 text-[10px] leading-4 text-emerald-700">Loaded {result.files_included} of {result.total_files_found} files; {result.files_excluded} excluded. File contents were not saved.</p>}</div></div></article>;
+      const visibility = repository.visibility ?? (repository.private === undefined ? 'Visibility unavailable' : repository.private ? 'Private' : 'Public');
+      return <article key={repository.id} className="rounded-xl border border-line p-4"><div className="flex items-start gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700"><Code2 size={17}/></span><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="truncate text-xs font-bold">{repository.name}</h3><div className="flex flex-wrap gap-1.5"><span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-1 text-[9px] font-semibold text-slate-700">{repository.connection_status === 'connected' ? 'Connected' : 'Connection unavailable'}</span><span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[9px] font-semibold ${indexingTone(repository.indexing_status)}`}>Index: {indexingLabel(repository.indexing_status)}</span></div></div><a href={repository.repo_url} target="_blank" rel="noreferrer" className="mt-1 inline-flex max-w-full items-center gap-1 truncate text-[10px] text-muted hover:text-violet">{repository.full_name}<ExternalLink size={11}/></a><p className="mt-2 min-h-8 text-[11px] leading-4 text-muted">{repository.description || 'No description provided.'}</p><div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[10px] text-slate-500"><span>{visibility}</span><span>{repository.language || 'Language not specified'}</span><span className="inline-flex items-center gap-1"><Star size={11}/>{repository.stargazers_count}</span><span className="inline-flex items-center gap-1"><GitFork size={11}/>{repository.forks_count}</span><span>{repository.open_issues_count} issues</span><span className="inline-flex items-center gap-1"><GitBranch size={11}/>{repository.default_branch}</span></div><button type="button" onClick={() => void handleIngest(repository.id)} disabled={Boolean(ingestingId)} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-[10px] font-semibold text-slate-700 disabled:opacity-60">{isIngesting ? <><LoaderCircle size={12} className="animate-spin"/>Loading files...</> : <><FolderDown size={12}/>{result ? 'Load files again' : 'Load repository files'}</>}</button>{ingestionError && <p role="alert" className="mt-2 text-[10px] text-rose-700">{ingestionError}</p>}{result && <p role="status" className="mt-2 text-[10px] leading-4 text-emerald-700">Loaded {result.files_included} of {result.total_files_found} files; {result.files_excluded} excluded. File contents were not saved.</p>}</div></div></article>;
     })}</div>}
   </section>;
 }
