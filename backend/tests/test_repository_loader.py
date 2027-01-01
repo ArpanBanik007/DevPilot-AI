@@ -62,10 +62,13 @@ class RepositoryLoaderTests(unittest.TestCase):
                     request.send(None)
                 self.assertEqual(raised.exception.status_code, expected_status)
 
-    def test_github_token_from_settings_is_used_for_api_requests(self):
-        with patch("app.ingestion.repository_loader.settings.GITHUB_TOKEN", "test-token"):
+    def test_global_github_token_is_not_used_for_public_repository_requests(self):
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
+             patch("app.config.settings.GITHUB_TOKEN", "test-token"):
             from app.ingestion.repository_loader import _github_headers
-            self.assertEqual(_github_headers()["Authorization"], "Bearer test-token")
+            headers = _github_headers()
+            self.assertNotIn("Authorization", headers)
+            self.assertEqual(headers["Accept"], "application/vnd.github+json")
 
     def test_rate_limit_error_preserves_retry_after_and_distinguishes_permissions(self):
         limited = FakeClient(lambda path, params: FakeResponse(

@@ -12,7 +12,6 @@ from urllib.parse import quote
 
 import httpx
 
-from app.config import settings
 from app.ingestion.file_filter import (
     ALLOWED_EXTENSIONS,
     contains_sensitive_content,
@@ -94,14 +93,13 @@ def _rate_limit_retry_after(response: httpx.Response) -> int | None:
 
 
 def _github_headers() -> dict[str, str]:
-    headers = {
+    # This loader is exclusively for public, user-triggered ingestion. Never
+    # attach a shared backend token: stale visibility metadata must not turn a
+    # public import into access to a private repository.
+    return {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    token = (settings.GITHUB_TOKEN or os.getenv("GITHUB_TOKEN", "")).strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
 
 
 async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> dict:

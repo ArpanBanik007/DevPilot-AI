@@ -1,6 +1,7 @@
 """Repository-scoped hybrid retrieval orchestration."""
 
 import asyncio
+import logging
 import re
 from pathlib import PurePosixPath
 
@@ -9,6 +10,7 @@ from pymongo.errors import PyMongoError
 from pymilvus import AsyncMilvusClient
 
 from app.config import settings
+from app.diagnostics import safe_exception_traceback
 from app.retrieval.bm25_search import bm25_search
 from app.retrieval.errors import RetrievalServiceError
 from app.retrieval.fusion import reciprocal_rank_fusion
@@ -19,6 +21,7 @@ from app.services.repository_service import DEV_USER_ID
 
 _IDENTIFIER_TOKEN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*")
 _TEST_DIRECTORY_NAMES = {"test", "tests", "__tests__", "spec", "specs"}
+logger = logging.getLogger(__name__)
 
 
 def is_test_file(file_path: str) -> bool:
@@ -125,8 +128,16 @@ async def retrieve_repository_chunks(
     except RetrievalServiceError:
         raise
     except PyMongoError as error:
+        logger.warning(
+            "hybrid_retrieval_failure exception_class=%s category=mongodb_error traceback=%s",
+            type(error).__name__, safe_exception_traceback(error),
+        )
         raise RetrievalServiceError(503, "BM25 search could not read repository chunks") from error
     except Exception as error:
+        logger.warning(
+            "hybrid_retrieval_failure exception_class=%s category=search_error traceback=%s",
+            type(error).__name__, safe_exception_traceback(error),
+        )
         raise RetrievalServiceError(
             502, f"Hybrid retrieval failed ({type(error).__name__})"
         ) from error

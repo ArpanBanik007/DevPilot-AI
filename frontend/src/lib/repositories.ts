@@ -16,10 +16,49 @@ export type IngestionResult = {
   status: 'completed';
 };
 
+export type ChatCitation = {
+  chunk_id: string;
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  symbol_name: string | null;
+  symbol_type: string | null;
+  parent_symbol: string | null;
+};
+
+export type ChatResponse = {
+  status: 'answered' | 'abstained';
+  answer: string;
+  repository_id: string;
+  commit_id: string | null;
+  evidence_status: 'supported' | 'partial' | 'insufficient' | 'integrity_error';
+  citations: ChatCitation[];
+  sources: Array<{
+    chunk_id: string;
+    repo_id: string;
+    commit_id: string;
+    file_path: string;
+    language: string;
+    symbol_name: string | null;
+    symbol_type: string;
+    parent_symbol: string | null;
+    start_line: number;
+    end_line: number;
+  }>;
+  token_count: null;
+  error_reason: string | null;
+};
+
+export type ChatRequest = {
+  repository_id: string;
+  question: string;
+  commit_id?: string;
+  top_k?: number;
+};
+
 function apiBaseUrl() {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
-  if (!baseUrl) throw new Error("NEXT_PUBLIC_API_URL is not configured.");
-  return baseUrl;
+  // Browser requests stay same-origin; Next.js rewrites them to FastAPI.
+  return "";
 }
 
 async function responseError(response: Response) {
@@ -53,4 +92,27 @@ export async function ingestRepository(repositoryId: string): Promise<IngestionR
   );
   if (!response.ok) throw await responseError(response);
   return response.json() as Promise<IngestionResult>;
+}
+
+export async function askRepositoryQuestion(request: ChatRequest): Promise<ChatResponse> {
+  const response = await fetch(`${apiBaseUrl()}/api/v1/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    let detail: unknown;
+    try {
+      detail = (await response.json()).detail;
+    } catch {
+      // Keep a status-based message when the backend did not return JSON.
+    }
+    const safeDetail = typeof detail === 'string' && /^[\w .,:;()'-]{1,200}$/.test(detail)
+      ? detail.replaceAll('_', ' ')
+      : `Chat request failed (${response.status}).`;
+    throw new Error(safeDetail);
+  }
+
+  return response.json() as Promise<ChatResponse>;
 }

@@ -42,7 +42,7 @@ The API runs at `http://localhost:8000`. API docs are at `http://localhost:8000/
 
 ## Frontend setup
 
-In `frontend/`, install dependencies and configure the API URL:
+In `frontend/`, install dependencies and configure the server-side API proxy target:
 
 ```powershell
 cd frontend
@@ -52,8 +52,12 @@ npm install
 Copy `.env.example` to `.env.local` (or create it) with:
 
 ```env
-NEXT_PUBLIC_API_URL=http://localhost:8000
+API_PROXY_TARGET=http://127.0.0.1:8000
 ```
+
+The browser calls same-origin `/api/...` paths; Next.js proxies these requests to `API_PROXY_TARGET`. Do not use a `NEXT_PUBLIC_` variable for the backend target. In production, set `API_PROXY_TARGET` to a backend URL reachable from the Next.js server, preferably on a private network. Set backend `APP_WEB_ORIGINS` to the exact public frontend origin, for example `https://app.example.com` (comma-separated when more than one origin is needed). Serve the frontend over HTTPS so session cookies use `Secure`; configure the backend proxy/network so cookie headers and `Set-Cookie` responses pass through unchanged.
+
+The session foundation defaults to a 30-minute idle timeout (`APP_SESSION_IDLE_SECONDS=1800`) and a 7-day absolute timeout (`APP_SESSION_ABSOLUTE_SECONDS=604800`). A sign-in flow is not implemented yet, and existing repository endpoints still use the temporary `dev-user` identity.
 
 Start Next.js:
 
@@ -85,7 +89,7 @@ Backend environment options (all optional):
 - `REPOSITORY_CHUNK_MAX_LINES` defaults to `80`.
 - `REPOSITORY_CHUNK_OVERLAP_LINES` defaults to `8`.
 - `GITHUB_API_MIN_INTERVAL_SECONDS` defaults to `1.0`, spacing GitHub REST calls to reduce bursts. GitHub’s unauthenticated REST quota is shared by requests from the same public IP and the file loader uses one blob request per included file, so large/repeated ingestions can still exhaust the hourly quota. A rate-limited response now includes a `Retry-After` header when GitHub supplies a reset time; wait before retrying.
-- `GITHUB_TOKEN` is optional and backend-only. A fine-grained or classic token with read access to public repository contents gives GitHub a higher authenticated API quota. Never put it in the frontend or commit a real token.
+- `GITHUB_TOKEN` is not used by the user-triggered public repository ingestion path. That path intentionally makes unauthenticated public-only GitHub requests so a shared backend token cannot grant access to a repository whose stored visibility is stale. Do not use this global setting as user authorization.
 
 ## Tests
 

@@ -6,4 +6,6 @@ pymongo==4.20.3
 pymilvus==2.6.18
 sentence-transformers==6.3.0
 tree-sitter-language-pack==2.2.0
+google-genai==3.9.0
+groq==1.7.0
 uvicorn==0.58.0
